@@ -1,14 +1,468 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Fullscreen AnuraOS</title>
-    <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/css/bootstrap.min.css"> <!-- Optional external CSS -->
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Chrome Ball Arena</title>
+  <style>
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #080d18;
+      font-family: system-ui, sans-serif;
+    }
+    canvas { display: block; }
+
+    #hud {
+      position: fixed;
+      left: 50%;
+      top: 18px;
+      transform: translateX(-50%);
+      color: white;
+      text-align: center;
+      pointer-events: none;
+      z-index: 10;
+      text-shadow: 0 2px 6px #000;
+    }
+    #score {
+      font-size: 38px;
+      font-weight: 900;
+      letter-spacing: 12px;
+    }
+    #time {
+      font-size: 15px;
+      opacity: .85;
+    }
+
+    #controls {
+      position: fixed;
+      left: 14px;
+      bottom: 14px;
+      color: #fff;
+      background: rgba(0,0,0,.55);
+      border: 1px solid rgba(255,255,255,.12);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 12px;
+      line-height: 1.7;
+      z-index: 10;
+    }
+
+    #status {
+      position: fixed;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      color: white;
+      text-align: center;
+      font-size: 52px;
+      font-weight: 900;
+      opacity: 0;
+      transition: opacity .25s;
+      text-shadow: 0 4px 18px #000;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    #start {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle, rgba(20,60,100,.8), rgba(5,8,18,.98));
+      z-index: 20;
+    }
+    #start button {
+      border: 1px solid #78dfff;
+      border-radius: 12px;
+      background: linear-gradient(135deg,#167da5,#31c6b7);
+      color: white;
+      font-size: 24px;
+      font-weight: 800;
+      padding: 18px 38px;
+      cursor: pointer;
+      box-shadow: 0 12px 35px rgba(0,0,0,.4);
+    }
+  </style>
 </head>
 <body>
-    <iframe id="anura-iframe" src="https://your-vercel-project.vercel.app/proxy/anura" title="AnuraOS" width="100%" height="100%"></iframe>
+  <div id="start"><button id="startButton">ENTER ARENA</button></div>
+  <div id="hud">
+    <div id="score"><span style="color:#55baff">0</span> : <span style="color:#ff765d">0</span></div>
+    <div id="time">2:00</div>
+  </div>
+  <div id="controls">
+    <b>Player 1</b><br>
+    WASD — Drive<br>
+    Shift — Boost<br>
+    Space — Jump
+  </div>
+  <div id="status">GOAL!</div>
 
-    <script src="scripts.js"></script> <!-- External JS File -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from "three";
+    import * as CANNON from "https://esm.sh/cannon-es@0.20.0";
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x090f21);
+    scene.fog = new THREE.Fog(0x090f21, 70, 150);
+
+    const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 300);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.setPixelPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    document.body.appendChild(renderer.domElement);
+
+    scene.add(new THREE.HemisphereLight(0xbad8ff, 0x18202f, 2));
+    const sun = new THREE.DirectionalLight(0xffffff, 2.5);
+    sun.position.set(30, 60, 20);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -80;
+    sun.shadow.camera.right = 80;
+    sun.shadow.camera.top = 80;
+    sun.shadow.camera.bottom = -80;
+    scene.add(sun);
+
+    const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -25, 0) });
+    world.broadphase = new CANNON.SAPBroadphase(world);
+    world.allowSleep = true;
+    world.solver.iterations = 12;
+
+    const groundMat = new CANNON.Material("ground");
+    const carMat = new CANNON.Material("car");
+    const ballMat = new CANNON.Material("ball");
+    const contact = new CANNON.ContactMaterial(groundMat, ballMat, { restitution: .82, friction: .3 });
+    const carBall = new CANNON.ContactMaterial(carMat, ballMat, { restitution: .5, friction: .5 });
+    const carGround = new CANNON.ContactMaterial(carMat, groundMat, { restitution: .1, friction: .5 });
+    world.addContactMaterial(contact);
+    world.addContactMaterial(carBall);
+    world.addContactMaterial(carGround);
+
+    function boxBody(size, pos, mat, mass = 0) {
+      const body = new CANNON.Body({
+        mass,
+        material: mat,
+        shape: new CANNON.Box(new CANNON.Vec3(size.x / 2, size.y / 2, size.z / 2))
+      });
+      body.position.set(pos.x, pos.y, pos.z);
+      world.addBody(body);
+      return body;
+    }
+
+    function meshBox(size, pos, color, roughness = .7) {
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(size.x, size.y, size.z),
+        new THREE.MeshStandardMaterial({ color, roughness, metalness: .15 })
+      );
+      mesh.position.copy(pos);
+      mesh.receiveShadow = true;
+      mesh.castShadow = true;
+      scene.add(mesh);
+      return mesh;
+    }
+
+    // Arena
+    const arenaW = 72, arenaL = 110, wallH = 10;
+    const floorMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(arenaW, .5, arenaL),
+      new THREE.MeshStandardMaterial({ color: 0x1d6a76, roughness: .55, metalness: .15 })
+    );
+    floorMesh.position.y = -.25;
+    floorMesh.receiveShadow = true;
+    scene.add(floorMesh);
+    boxBody(new THREE.Vector3(arenaW, .5, arenaL), new THREE.Vector3(0, -.25, 0), groundMat);
+
+    for (const x of [-arenaW/2, arenaW/2])
+      boxBody(new THREE.Vector3(1, wallH, arenaL), new THREE.Vector3(x, wallH/2, 0), groundMat);
+    for (const z of [-arenaL/2, arenaL/2])
+      boxBody(new THREE.Vector3(arenaW, wallH, 1), new THREE.Vector3(0, wallH/2, z), groundMat);
+
+    for (const x of [-arenaW/2, arenaW/2]) {
+      meshBox(new THREE.Vector3(1, wallH, arenaL), new THREE.Vector3(x, wallH/2, 0), 0x182c59);
+      for (let z = -arenaL/2 + 5; z < arenaL/2; z += 10)
+        meshBox(new THREE.Vector3(.12, .12, 8), new THREE.Vector3(x + (x < 0 ? .56 : -.56), wallH/2, z), 0x64aaff);
+    }
+    for (const z of [-arenaL/2, arenaL/2]) {
+      meshBox(new THREE.Vector3(arenaW, wallH, 1), new THREE.Vector3(0, wallH/2, z), 0x182c59);
+      for (let x = -arenaW/2 + 5; x < arenaW/2; x += 10)
+        meshBox(new THREE.Vector3(8, .12, .12), new THREE.Vector3(x, wallH/2, z + (z < 0 ? .56 : -.56)), z < 0 ? 0x55baff : 0xff765d);
+    }
+
+    // Goal markings
+    for (const z of [-arenaL/2, arenaL/2]) {
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(8.5, .25, 12, 48),
+        new THREE.MeshStandardMaterial({ color: z < 0 ? 0x55baff : 0xff765d, emissive: z < 0 ? 0x183b66 : 0x661b10 })
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(0, 4.25, z);
+      scene.add(ring);
+    }
+
+    // Ball
+    const ballRadius = 3;
+    const ballMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(ballRadius, 32, 24),
+      new THREE.MeshStandardMaterial({ color: 0xdce5ee, roughness: .25, metalness: .15 })
+    );
+    ballMesh.castShadow = true;
+    scene.add(ballMesh);
+
+    const ballBody = new CANNON.Body({
+      mass: 3.5,
+      shape: new CANNON.Sphere(ballRadius),
+      material: ballMat,
+      linearDamping: .08,
+      angularDamping: .08
+    });
+    ballBody.position.set(0, ballRadius + .2, 0);
+    world.addBody(ballBody);
+
+    // Ball trail
+    const trail = new THREE.Mesh(
+      new THREE.RingGeometry(ballRadius * 1.02, ballRadius * 1.12, 32),
+      new THREE.MeshBasicMaterial({ color: 0xfff1a6, side: THREE.DoubleSide, transparent: true, opacity: .35 })
+    );
+    scene.add(trail);
+
+    function makeCar(color, position) {
+      const group = new THREE.Group();
+
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(5, 1.4, 8),
+        new THREE.MeshStandardMaterial({ color, roughness: .28, metalness: .45 })
+      );
+      body.position.y = 1.5;
+      body.castShadow = true;
+      group.add(body);
+
+      const cabin = new THREE.Mesh(
+        new THREE.BoxGeometry(4.2, 1.2, 3.8),
+        new THREE.MeshStandardMaterial({ color: 0x0b1524, roughness: .15, metalness: .65 })
+      );
+      cabin.position.set(0, 2.55, -.5);
+      cabin.castShadow = true;
+      group.add(cabin);
+
+      const wheelGeo = new THREE.CylinderGeometry(.85, .85, .65, 18);
+      const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: .8 });
+      for (const x of [-2.6, 2.6]) for (const z of [-2.5, 2.5]) {
+        const wheel = new THREE.Mesh(wheelGeo, wheelMat);
+        wheel.rotation.z = Math.PI / 2;
+        wheel.position.set(x, .85, z);
+        wheel.castShadow = true;
+        group.add(wheel);
+      }
+
+      scene.add(group);
+
+      const carBody = new CANNON.Body({
+        mass: 12,
+        material: carMat,
+        shape: new CANNON.Box(new CANNON.Vec3(2.5, 1.3, 4)),
+        linearDamping: .18,
+        angularDamping: .45
+      });
+      carBody.position.set(position.x, position.y, position.z);
+      carBody.allowSleep = false;
+      world.addBody(carBody);
+
+      return { group, body: carBody, boost: 100, grounded: false };
+    }
+
+    const car = makeCar(0x268ed9, new THREE.Vector3(0, 2, 30));
+    car.body.quaternion.setFromEuler(0, Math.PI, 0);
+
+    const keys = {};
+    addEventListener("keydown", e => { keys[e.code] = true; if (e.code === "Space") e.preventDefault(); });
+    addEventListener("keyup", e => keys[e.code] = false);
+
+    let scoreBlue = 0, scoreRed = 0;
+    let matchTime = 120;
+    let lastTime = performance.now();
+    let paused = true;
+    let goalPause = false;
+
+    document.getElementById("startButton").addEventListener("click", () => {
+      document.getElementById("start").style.display = "none";
+      paused = false;
+      lastTime = performance.now();
+    });
+
+    function resetPositions() {
+      car.body.position.set(0, 2.2, 30);
+      car.body.velocity.setZero();
+      car.body.angularVelocity.setZero();
+      car.body.quaternion.setFromEuler(0, Math.PI, 0);
+
+      ballBody.position.set(0, ballRadius + .2, 0);
+      ballBody.velocity.setZero();
+      ballBody.angularVelocity.setZero();
+    }
+
+    function showGoal(text) {
+      goalPause = true;
+      const status = document.getElementById("status");
+      status.textContent = text;
+      status.style.opacity = 1;
+      setTimeout(() => {
+        status.style.opacity = 0;
+        resetPositions();
+        goalPause = false;
+      }, 1800);
+    }
+
+    function rayGround() {
+      const from = car.body.position.clone();
+      const to = car.body.position.clone();
+      to.y -= 3.5;
+      let hit = false;
+      world.raycastClosest(from, to, { collisionFilterMask: -1 }, result => {
+        hit = result.hasHit;
+      });
+      return hit;
+    }
+
+    function updateCar(dt) {
+      car.grounded = rayGround();
+
+      const forward = new CANNON.Vec3(0, 0, -1);
+      car.body.quaternion.vmult(forward, forward);
+      forward.y = 0;
+      forward.normalize();
+
+      const right = new CANNON.Vec3(1, 0, 0);
+      car.body.quaternion.vmult(right, right);
+      right.y = 0;
+      right.normalize();
+
+      let speed = 0;
+      if (keys.KeyW) speed += 28;
+      if (keys.KeyS) speed -= 19;
+      if (keys.ShiftLeft || keys.ShiftRight) {
+        if (car.boost > 0 && (keys.KeyW || keys.KeyS)) {
+          speed += 22;
+          car.boost = Math.max(0, car.boost - 24 * dt);
+        }
+      } else car.boost = Math.min(100, car.boost + 8 * dt);
+
+      if (speed !== 0) {
+        car.body.applyForce(
+          new CANNON.Vec3(forward.x * speed * 6, 0, forward.z * speed * 6),
+          car.body.position
+        );
+      }
+
+      let steer = 0;
+      if (keys.KeyA) steer += 1;
+      if (keys.KeyD) steer -= 1;
+      if (keys.ShiftLeft || keys.ShiftRight) steer *= 1.25;
+
+      const horizontalVelocity = new CANNON.Vec3(car.body.velocity.x, 0, car.body.velocity.z);
+      if (horizontalVelocity.length() > 1 && car.grounded)
+        car.body.angularVelocity.y = steer * 2.4;
+
+      if (keys.Space && car.grounded) {
+        car.body.velocity.y = 13;
+        car.body.applyImpulse(new CANNON.Vec3(0, 10, 0), car.body.position);
+        keys.Space = false;
+      }
+
+      // Cap velocity
+      const velocity = car.body.velocity;
+      if (velocity.length() > 38) {
+        velocity.scale(38 / velocity.length(), velocity);
+      }
+    }
+
+    function updateCamera(dt) {
+      const offset = new CANNON.Vec3(0, 13, 20);
+      car.body.quaternion.vmult(offset, offset);
+
+      const desired = new THREE.Vector3(
+        car.body.position.x + offset.x,
+        car.body.position.y + offset.y,
+        car.body.position.z + offset.z
+      );
+      camera.position.lerp(desired, 1 - Math.exp(-6 * dt));
+      camera.lookAt(
+        car.body.position.x,
+        car.body.position.y + 2,
+        car.body.position.z
+      );
+    }
+
+    function checkGoals() {
+      if (goalPause) return;
+      if (ballBody.position.z < -arenaL/2 + 1 && Math.abs(ballBody.position.x) < 9) {
+        scoreRed++;
+        updateScore();
+        showGoal("RED SCORES!");
+      } else if (ballBody.position.z > arenaL/2 - 1 && Math.abs(ballBody.position.x) < 9) {
+        scoreBlue++;
+        updateScore();
+        showGoal("BLUE SCORES!");
+      }
+    }
+
+    function updateScore() {
+      document.querySelector("#score").innerHTML =
+        `<span style="color:#55baff">${scoreBlue}</span> : <span style="color:#ff765d">${scoreRed}</span>`;
+    }
+
+    function animate(now) {
+      requestAnimationFrame(animate);
+      const dt = Math.min((now - lastTime) / 1000, .033);
+      lastTime = now;
+
+      if (!paused) {
+        if (!goalPause) {
+          updateCar(dt);
+          matchTime -= dt;
+          if (matchTime < 0) matchTime = 0;
+          const minutes = Math.floor(matchTime / 60);
+          const seconds = Math.floor(matchTime % 60);
+          document.getElementById("time").textContent =
+            `${minutes}:${seconds.toString().padStart(2, "0")}`;
+        }
+        world.step(1 / 60, dt, 3);
+        checkGoals();
+      }
+
+      ballMesh.position.set(ballBody.position.x, ballBody.position.y, ballBody.position.z);
+      ballMesh.quaternion.set(ballBody.quaternion.x, ballBody.quaternion.y, ballBody.quaternion.z, ballBody.quaternion.w);
+
+      car.group.position.set(car.body.position.x, car.body.position.y, car.body.position.z);
+      car.group.quaternion.set(car.body.quaternion.x, car.body.quaternion.y, car.body.quaternion.z, car.body.quaternion.w);
+
+      trail.position.copy(ballMesh.position);
+      trail.lookAt(camera.position);
+
+      updateCamera(dt);
+      renderer.render(scene, camera);
+    }
+    requestAnimationFrame(animate);
+
+    addEventListener("resize", () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+  </script>
 </body>
 </html>
